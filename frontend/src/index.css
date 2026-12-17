@@ -1,0 +1,201 @@
+@import "tailwindcss";
+
+/*
+ * PaisaPal design tokens: neumorphism + realtime colours.
+ * Everything comes from five role colours (--rt-*), set live by utils/theme.js.
+ * - Cards and page share ONE surface colour; depth comes only from a light and a dark shadow.
+ * - Raised (neu, neu-sm)  = content and things you can press.
+ * - Inset  (neu-inset...) = wells: inputs, progress tracks, the selected item, a pressed button.
+ * - Status colours keep their own hue but are mixed with the surface, so they fit any palette.
+ */
+@theme {
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Manrope", "Inter", system-ui, sans-serif;
+
+  /* Brand: primary actions */
+  --color-brand: var(--rt-primary);
+  --color-brand-active: color-mix(in oklab, var(--rt-primary) 86%, var(--rt-text));
+  --color-on-brand: var(--rt-on-primary);
+  --color-brand-pale: color-mix(in oklab, var(--rt-secondary) 45%, var(--rt-background));
+  --color-brand-deep: var(--rt-text);
+  --color-accent: var(--rt-accent);
+
+  /* Text */
+  --color-ink: var(--rt-text);
+  --color-body: color-mix(in oklab, var(--rt-text) 84%, var(--rt-background));
+  --color-mute: color-mix(in oklab, var(--rt-text) 72%, var(--rt-background));
+
+  /* Surfaces: canvas IS the page colour */
+  --color-canvas: var(--rt-background);
+  --color-sage: color-mix(in oklab, var(--rt-text) 7%, var(--rt-background));
+  --color-sage-strong: color-mix(in oklab, var(--rt-text) 15%, var(--rt-background));
+
+  /* Semantic status */
+  --color-positive: #2a9d4a;
+  --color-positive-deep: color-mix(in oklab, #1c8a3c 50%, var(--rt-text));
+  --color-positive-pale: color-mix(in oklab, #2a9d4a 18%, var(--rt-background));
+  --color-warning: #e9b10c;
+  --color-warning-deep: color-mix(in oklab, #b86700 55%, var(--rt-text));
+  --color-warning-pale: color-mix(in oklab, #f2b705 26%, var(--rt-background));
+  --color-negative: #c92f36;
+  --color-negative-deep: color-mix(in oklab, #d03238 60%, var(--rt-text));
+  --color-negative-pale: color-mix(in oklab, #d03238 15%, var(--rt-background));
+
+  --radius-card: 28px;
+  --radius-field: 14px;
+}
+
+:root {
+  /* Fallback = the default palette in utils/theme.js (used only before the script runs) */
+  --rt-text: #14231f;
+  --rt-background: #e3eae8;
+  --rt-primary: #0b7158;
+  --rt-secondary: #a9d6c7;
+  --rt-accent: #e0713a;
+  --rt-on-primary: #ffffff;
+
+  color-scheme: light;
+  --neu-hi: color-mix(in oklab, var(--rt-background), white 72%);
+  --neu-lo: color-mix(in oklab, var(--rt-background), black 17%);
+
+  /* Chart series: fixed, colour-blind-checked set (see utils/chartColors.js) */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
+  --chart-6: #008a17;
+  --chart-7: #6a4ce2;
+  --chart-8: #ec4647;
+  --chart-other: color-mix(in oklab, var(--rt-text) 45%, var(--rt-background));
+  --chart-budget: color-mix(in oklab, var(--rt-text) 26%, var(--rt-background));
+  --chart-over: #d03238;
+}
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --neu-hi: color-mix(in oklab, var(--rt-background), white 9%);
+  --neu-lo: color-mix(in oklab, var(--rt-background), black 48%);
+  --color-positive-deep: color-mix(in oklab, #3fc866 60%, var(--rt-text));
+  --color-warning-deep: color-mix(in oklab, #f2a93b 65%, var(--rt-text));
+  --color-negative-deep: color-mix(in oklab, #ff7d80 65%, var(--rt-text));
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-4: #d28e05;
+  --chart-5: #e24d8b;
+  --chart-6: #0aac23;
+  --chart-7: #9887ef;
+  --chart-8: #eb6263;
+  --chart-over: #eb6263;
+}
+
+@layer base {
+  html {
+    font-feature-settings: "calt";
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    @apply bg-canvas text-ink font-sans;
+  }
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+}
+
+/* Neumorphic depth */
+@utility neu {
+  box-shadow: 9px 9px 20px var(--neu-lo), -9px -9px 20px var(--neu-hi);
+}
+@utility neu-sm {
+  box-shadow: 4px 4px 9px var(--neu-lo), -4px -4px 9px var(--neu-hi);
+}
+@utility neu-inset {
+  box-shadow: inset 4px 4px 9px var(--neu-lo), inset -4px -4px 9px var(--neu-hi);
+}
+@utility neu-inset-sm {
+  box-shadow: inset 2px 2px 5px var(--neu-lo), inset -2px -2px 5px var(--neu-hi);
+}
+/* For layers above the page (dialog, colour dock): no light edge over a dimmed background */
+@utility neu-float {
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.3), inset 1px 1px 2px var(--neu-hi);
+}
+/* Raised, and sinks while pressed */
+@utility press {
+  @apply neu-sm transition-[box-shadow,background-color,color] duration-150 enabled:active:neu-inset-sm disabled:shadow-none;
+}
+
+/* Reusable component classes (Tailwind v4 @utility so they can be composed) */
+@utility card {
+  @apply rounded-card bg-canvas p-6 neu;
+}
+@utility btn {
+  @apply press inline-flex items-center justify-center gap-2 rounded-full px-6 py-3 text-base font-semibold disabled:cursor-not-allowed disabled:opacity-50;
+}
+@utility btn-primary {
+  @apply btn bg-brand text-on-brand hover:bg-brand-active;
+}
+@utility btn-secondary {
+  @apply btn bg-canvas text-ink hover:bg-sage;
+}
+@utility btn-outline {
+  @apply btn bg-canvas text-ink hover:bg-sage;
+}
+@utility eyebrow {
+  @apply text-xs font-semibold uppercase tracking-wider text-mute;
+}
+@utility badge {
+  @apply inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold;
+}
+@utility btn-danger {
+  @apply btn bg-negative text-white hover:brightness-90;
+}
+@utility btn-ghost {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-sm font-semibold text-body transition-[box-shadow,background-color,color] duration-150 hover:bg-sage hover:text-ink enabled:active:neu-inset-sm disabled:opacity-50;
+}
+@utility field-label {
+  @apply mb-1.5 block text-sm font-semibold text-ink;
+}
+@utility input {
+  @apply neu-inset-sm w-full rounded-field border border-ink/20 bg-canvas px-4 py-2.5 text-base text-ink placeholder:text-mute transition-colors hover:border-ink/50 focus:border-brand focus:outline-2 focus:outline-offset-1 focus:outline-brand disabled:bg-sage aria-[invalid=true]:border-negative;
+}
+@utility field-error {
+  @apply mt-1.5 text-sm text-negative-deep;
+}
+@utility swatch {
+  @apply neu-sm h-11 w-11 cursor-pointer appearance-none rounded-full border-4 border-canvas bg-transparent p-0 outline-1 outline-ink/35 focus-visible:outline-2 focus-visible:outline-ink;
+  &::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+  &::-webkit-color-swatch {
+    border: 0;
+    border-radius: 999px;
+  }
+  &::-moz-color-swatch {
+    border: 0;
+    border-radius: 999px;
+  }
+}
+
+/* Windows high-contrast mode drops shadows, so give surfaces a real edge there */
+@media (forced-colors: active) {
+  .card,
+  button,
+  input {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Recharts paints legend text in the series colour; keep text in ink, the swatch carries identity */
+.recharts-legend-item-text {
+  color: var(--color-body) !important;
+}
+
+/* Room to scroll the end of the page clear of the open colour dock */
+body:has([data-palette-dock]) {
+  padding-bottom: 15rem;
+}

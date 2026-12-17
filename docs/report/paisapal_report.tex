@@ -1,0 +1,461 @@
+% PaisaPal final project report (IEEE conference style).
+% Compile on Overleaf (pdfLaTeX): upload this file together with the folder docs/screenshots/
+% (keep it as ../screenshots relative to this file, or put the PNGs in a "screenshots" folder next to it).
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric}
+\graphicspath{{../screenshots/}{screenshots/}}
+
+\begin{document}
+
+\title{PaisaPal: A Personal Budget and Expense Agent\\with Long-Term Memory and Human Approval}
+
+\author{\IEEEauthorblockN{Group G07}
+\IEEEauthorblockA{\textit{BSIT 7th Semester, Agentic AI Lab (IT-458L)}\\
+\textit{Air University, Islamabad, Pakistan}\\
+Fall 2026}}
+
+\maketitle
+
+\begin{abstract}
+PaisaPal is a web-based personal finance assistant for users in Pakistan. A user can record expenses, set budgets
+and goals, track recurring bills and get reports by writing plain sentences. It is built as a single LLM-based,
+tool-using, memory-driven agent: a LangGraph workflow in which Google Gemini only interprets the message as a
+schema-checked JSON decision. Thirteen deterministic Python tools then act on a SQLite database. Every amount,
+total and percentage is computed in Python and every change is re-read from the database before the agent reports
+success. Long-term memory of explicit personal facts lives in SQLite; short-term conversational state lives in a
+LangGraph checkpointer. Deletions require a human click that is bound to the exact record, used once, and expires
+after five minutes. On a 35-case evaluation (27 cases with live Gemini calls, 7 of them adversarial) the
+final run achieved a task success rate of 100.0\%, tool correctness of 100.0\% and memory accuracy of
+100.0\%, with a median latency of 1316~ms for turns that call the LLM. All reported numbers come from the saved
+output of the evaluation script.
+\end{abstract}
+
+\begin{IEEEkeywords}
+LLM agents, tool use, long-term memory, human-in-the-loop, personal finance, prompt injection, LangGraph, Gemini
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+Tracking daily spending is a simple habit that many students and young earners do not keep. Forms with many fields
+and spreadsheets with formulas feel like work, so people stop after a few days. Large language models (LLMs) make a
+conversational interface possible: the user writes \emph{``I spent Rs.~850 on groceries today''} and the system
+records it. However, a chatbot that talks about money must not invent numbers, must not claim to have saved data it
+did not save, and must not delete data without permission.
+
+PaisaPal is our answer to this problem. It is a full-stack application (React, FastAPI, SQLite) with an agent at its
+centre. The agent reasons with Gemini, acts only through typed Python tools, remembers personal facts across
+sessions, and asks a human before every destructive action. The rest of this report describes the problem
+(Section~\ref{sec:problem}), objectives, related work, the architecture and agent workflow, the tools, the database
+and memory design, the Gemini integration, the implementation, the evaluation method and its actual results, safety
+and ethics, limitations and future work.
+
+%=====================================================================
+\section{Problem Statement}\label{sec:problem}
+Existing budgeting apps require structured input, while general chat assistants can accept free text but are
+unreliable for financial records. The specific problems we address are:
+\begin{enumerate}
+\item \textbf{Effort:} recording an expense should take one sentence, not a form.
+\item \textbf{Hallucinated numbers:} an LLM can produce totals, remaining budgets or dates that do not match the
+data.
+\item \textbf{False success:} an LLM can say ``saved'' even when the database write failed.
+\item \textbf{Prompt injection:} text in a message or a stored expense description can try to make the model delete
+data or reveal other users' data.
+\item \textbf{Forgetting:} a chatbot without persistent memory loses the user's income, salary day and preferences
+between sessions.
+\item \textbf{Unsafe autonomy:} deleting records without explicit, specific human approval is unacceptable for
+personal financial data.
+\end{enumerate}
+
+%=====================================================================
+\section{Objectives}
+\begin{enumerate}
+\item Record, correct, search and delete expenses and income from natural language and from forms, in PKR.
+\item Classify expenses into 12 fixed categories, with user correction.
+\item Manage overall and per-category monthly budgets with alerts at 75\%, 90\% and 100\%.
+\item Manage savings goals and recurring payments without duplicate transactions.
+\item Generate weekly and monthly reports and charts from real data, calculated in Python.
+\item Maintain long-term memory of user-stated facts that the user can view, correct and delete.
+\item Implement one LLM-based, tool-using, memory-driven LangGraph agent with clarification and error recovery.
+\item Require human approval for every deletion, linked to the exact pending action and expiring.
+\item Evaluate the system with at least 20 cases, three metrics and five adversarial tests, and report the actual
+results.
+\end{enumerate}
+
+%=====================================================================
+\section{Related Work}
+\textbf{Reasoning and acting.} ReAct~\cite{yao2023react} interleaves reasoning traces with tool actions, and
+Toolformer~\cite{schick2023toolformer} showed that LMs can learn when to call external APIs. Surveys of LLM-based
+autonomous agents~\cite{wang2024survey} describe the common components (profile, memory, planning, action) that
+PaisaPal also uses. Reflexion~\cite{shinn2023reflexion} uses feedback from the environment to correct the next
+attempt; our \texttt{observe} node retries after a tool error in a much simpler, bounded way.
+
+\textbf{Memory.} Generative Agents~\cite{park2023generative} store a memory stream and retrieve relevant memories for
+planning, and MemGPT~\cite{packer2023memgpt} manages a hierarchy of short- and long-term context. PaisaPal follows a
+deliberately simpler and more auditable design: long-term memory is a small catalogue of named facts in a relational
+table that the user can inspect and edit.
+
+\textbf{Safety.} Greshake et al.~\cite{greshake2023injection} demonstrated indirect prompt injection through data
+the application retrieves, which applies directly to stored expense descriptions. The OWASP Top~10 for LLM
+Applications~\cite{owasp2025llm} lists prompt injection, excessive agency and sensitive information disclosure as key
+risks. Amershi et al.~\cite{amershi2019guidelines} recommend that AI systems support efficient correction and make
+clear what they did; our approval dialog, tool chips and editable memory follow these guidelines.
+
+\textbf{Evaluation.} AgentBench~\cite{liu2024agentbench} evaluates LLMs as agents in interactive environments. Our
+evaluation is narrower and application-specific: it checks the database state after each task, not only the text of
+the reply.
+
+%=====================================================================
+\section{System Architecture}
+Fig.~\ref{fig:arch} shows the layers. The React single-page application talks only to the FastAPI backend over JSON
+with a bearer token. The backend derives the user's identity from the server-side session, never from a user id sent
+by the browser. Only the backend holds the Gemini API key (in \texttt{backend/.env}) and calls Gemini.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=3pt, align=center, font=\footnotesize, minimum height=7mm, inner sep=3pt},
+  db/.style={draw, cylinder, shape border rotate=90, aspect=0.25, align=center, font=\footnotesize, minimum height=9mm},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box, minimum width=30mm] (ui) {React + Vite UI\\\scriptsize Recharts, Axios};
+\node[box, minimum width=30mm, below=6mm of ui] (api) {FastAPI routers\\\scriptsize auth, CRUD, reports, approvals};
+\node[box, minimum width=30mm, below=6mm of api] (agent) {LangGraph agent\\\scriptsize 8 nodes};
+\node[box, right=8mm of agent] (gem) {Google Gemini\\\scriptsize JSON decisions only};
+\node[box, minimum width=30mm, below=6mm of agent] (tools) {13 Python tools\\\scriptsize parameterised SQL};
+\node[db, below=6mm of tools] (sql) {SQLite\\\scriptsize 10 tables};
+\node[box, left=5mm of agent] (stm) {Short-term\\memory\\\scriptsize checkpointer};
+\draw[arr] (ui) -- node[right, font=\scriptsize]{Bearer token, no key} (api);
+\draw[arr] (api) -- (agent);
+\draw[arr, <->] (agent) -- (gem);
+\draw[arr] (agent) -- (tools);
+\draw[arr] (tools) -- (sql);
+\draw[arr, <->] (stm) -- (agent);
+\draw[arr] (api.east) -- ++(12mm,0) |- (sql.east);
+\end{tikzpicture}
+\caption{PaisaPal architecture. The API key and all LLM calls stay on the server.}
+\label{fig:arch}
+\end{figure}
+
+Gemini never writes SQL and never writes the numbers in a reply. It returns an \texttt{AgentDecision} object
+(intent, tool, arguments or a clarification question) that is validated by Pydantic. The CRUD pages (Expenses,
+Budgets, Goals, Recurring, Memory) call the same Python tools as the agent, so the business rules exist only once.
+
+%=====================================================================
+\section{Agent Workflow}
+The agent is one LangGraph \texttt{StateGraph} (Fig.~\ref{fig:graph}).
+\begin{itemize}
+\item \textbf{load\_context} reads this user's long-term memory snapshot and the conversation's short-term state.
+\item \textbf{understand} makes one structured Gemini call and maps the message to one of 14 intents (add, update,
+delete and view expenses; check, set and update budget; goals; recurring; weekly report; view, update and delete
+memory; general financial question) or \texttt{UNSUPPORTED}. Deterministic fast paths skip the LLM: a bare amount
+answering ``how much?'', a numbered choice, and a typed \emph{no}/\emph{cancel}. Regex guards stop injection,
+requests about other users, bulk deletion and investment-advice requests before any LLM call.
+\item \textbf{validate} applies Python rules: the amount must be stated and positive (never invented), the date must
+be unambiguous and not in the future (``05/12'' is asked about), the category must be one of 12, the record must
+belong to the user. Missing data leads to a clarification question.
+\item \textbf{execute} runs exactly one tool; \textbf{observe} reads its typed result status; a transient error is
+retried once (at most three attempts per turn).
+\item \textbf{update\_memory} saves explicitly stated facts; \textbf{verify} re-reads the database to confirm the
+change; \textbf{respond} writes the reply from the verified data, with all numbers formatted by Python.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=4mm,
+  n/.style={draw, rounded corners=2pt, font=\scriptsize\ttfamily, minimum width=22mm, minimum height=5mm},
+  arr/.style={-{Stealth[length=1.6mm]}}]
+\node[n] (a) {load\_context};
+\node[n, below=of a] (b) {understand};
+\node[n, below=of b] (c) {validate};
+\node[n, below=of c] (d) {execute};
+\node[n, below=of d] (e) {observe};
+\node[n, below=of e] (f) {update\_memory};
+\node[n, below=of f] (g) {verify};
+\node[n, below=of g] (h) {respond};
+\foreach \x/\y in {a/b,b/c,c/d,d/e,e/f,f/g,g/h} \draw[arr] (\x) -- (\y);
+\draw[arr] (b.east) -- ++(9mm,0) |- node[pos=0.25, right, font=\tiny, align=left]{clarify /\\refuse /\\answer} (h.east);
+\draw[arr] (c.east) -- ++(5mm,0) |- (h.east);
+\draw[arr] (e.west) -- ++(-6mm,0) |- node[pos=0.25, left, font=\tiny]{retry} (d.west);
+\end{tikzpicture}
+\caption{The LangGraph workflow with conditional edges.}
+\label{fig:graph}
+\end{figure}
+
+For a deletion, \texttt{execute} does not delete. It creates a pending approval and the reply asks the user to press
+\emph{Confirm}. After the user's decision, \texttt{sync\_approval} writes the real outcome (done, cancelled, expired or
+failed) into the conversation state, so the chat never reports an outcome that did not happen.
+
+%=====================================================================
+\section{Tool Descriptions}
+Table~\ref{tab:tools} lists the tools. Each has a Pydantic input schema and returns a \texttt{ToolResult} with a
+status (\texttt{success}, \texttt{validation\_error}, \texttt{not\_found}, \texttt{duplicate},
+\texttt{approval\_required}, \texttt{conflict}, \texttt{error}), a message and data.
+
+\begin{table}[t]
+\caption{Agent tools}\label{tab:tools}
+\centering\footnotesize
+\begin{tabular}{@{}>{\ttfamily}p{0.36\columnwidth}p{0.56\columnwidth}@{}}
+\toprule
+\normalfont\textbf{Tool} & \textbf{Purpose} \\ \midrule
+add\_expense & Record an expense or income (idempotent) \\
+update\_expense & Correct amount, category, date or text \\
+delete\_expense & Create a pending deletion (approval) \\
+get\_expense\_history & Search and filter records \\
+get\_spending\_totals & Daily/weekly/monthly totals \\
+calculate\_budget & Spent, remaining, utilisation, alerts \\
+set\_budget / update\_budget & Monthly budgets and thresholds \\
+manage\_financial\_goals & Create, view, contribute, delete goals \\
+manage\_recurring\_expenses & Add, list, record, skip, stop \\
+generate\_weekly\_report & Week totals, categories, trends \\
+manage\_memory & View, remember, correct, forget facts \\
+gather\_facts & Read-only facts for general questions \\ \bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{Database Design}
+SQLite stores ten tables: \texttt{users}, \texttt{sessions}, \texttt{expenses}, \texttt{budgets},
+\texttt{financial\_goals}, \texttt{recurring\_expenses}, \texttt{user\_memory}, \texttt{pending\_actions},
+\texttt{password\_resets} and \texttt{admin\_log}. Money is
+stored as integer \emph{paisa} to avoid floating-point error. Constraints enforce the rules at the lowest level:
+\texttt{CHECK} constraints on amounts, types and statuses; \texttt{UNIQUE(user\_id, month, category)} for budgets;
+\texttt{UNIQUE(user\_id, key)} for memory facts; a unique idempotency key per user for expenses; and a unique
+\texttt{(recurring\_id, date)} so one recurring occurrence cannot be recorded twice. All foreign keys reference
+\texttt{users(id)} with \texttt{ON DELETE CASCADE}, and every query filters by the authenticated \texttt{user\_id}.
+Session tokens are stored only as SHA-256 hashes and passwords as Argon2id hashes.
+
+%=====================================================================
+\section{Memory Management}
+\textbf{Short-term memory} is the LangGraph state, persisted by an in-memory checkpointer keyed by user and
+conversation: recent messages (trimmed to 20), current task, intent, pending clarification, the selected record, last
+tool results and any pending approval. It lets the user say ``actually make that 450'' or pick ``2'' from a list. It
+is cleared on logout and is never written to the database.
+
+\textbf{Long-term memory} is the \texttt{user\_memory} table: monthly income, salary day, household size, occupation,
+savings percentage, report preference, watched categories, alert style and short notes. Facts are saved only when
+the user states them; stating a fact again corrects the single existing row. Passwords, PINs, card, CNIC and IBAN
+numbers and instruction-like text are refused. The agent receives a compact snapshot labelled as data, not as
+instructions. Users see and edit the same facts on the Memory page, and forgetting a fact needs approval. Budgets,
+goals and recurring items are also long-term state that the agent reads through tools.
+
+%=====================================================================
+\section{Gemini Integration}
+All calls go through \texttt{services/gemini\_service.py} using the official \texttt{google-genai} SDK. The model
+identifier is read only from configuration (\texttt{GEMINI\_MODEL}, with an optional
+\texttt{GEMINI\_FALLBACK\_MODEL}); in our deployment these were \texttt{gemini-3.1-flash-lite} and
+\texttt{gemini-3.5-flash-lite}, chosen after testing several free-tier models for availability and latency. Requests
+use structured output with a JSON schema derived from Pydantic models, a low temperature, a timeout, bounded retries
+with back-off, and one retry on the fallback model for overload, timeout or quota errors. Errors are classified
+(invalid key, quota, rate limit, overload, timeout, invalid reply) and shown to the user as clear messages, while the
+non-AI pages keep working. A per-user rate limit protects the free-tier quota. The system prompt is
+version-controlled in \texttt{agent/prompts.py}.
+
+%=====================================================================
+\section{Frontend and Backend Implementation}
+\textbf{Backend.} FastAPI routers expose authentication, CRUD for each entity, reports (weekly, monthly, dashboard),
+the agent chat and approvals. Pydantic validates every request. A central error handler returns readable 4xx/5xx
+bodies. Logs contain identifiers and statuses but never amounts, descriptions or memory values.
+
+\textbf{Frontend.} React~19 with React Router provides eight pages: Dashboard, AI Assistant, Expenses, Budgets,
+Goals, Recurring, Reports and Memory (Figs.~\ref{fig:dash}--\ref{fig:reports}). The visual design is neumorphic:
+cards share the page colour and are separated only by a light and a dark shadow. The interface is painted from five
+role colours (text, background, primary, secondary, accent) that the user can change live, with a text-contrast check. Charts use Recharts with a fixed categorical
+palette checked for colour-vision deficiency; every chart has a table view, and an over-budget state is always shown
+with a text label as well as colour. The assistant shows tool chips, numbered candidate buttons and an approval
+dialog with a countdown. The browser never receives the API key or another user's data.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{02-dashboard.png}
+\caption{Dashboard with real data of a demo account: income from memory, spending, remaining budget, alerts and
+charts.}
+\label{fig:dash}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{03-assistant.png}
+\caption{AI Assistant: recording, clarification of a missing amount, a budget question and a refused investment
+request. Chips show the tools used.}
+\label{fig:assistant}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{04-approval.png}
+\caption{Human approval: the deletion runs only after \emph{Confirm} is clicked within the time limit.}
+\label{fig:approval}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{10-reports-monthly.png}
+\caption{Monthly report: category split, daily spending, trend and budget versus actual, all computed in Python.}
+\label{fig:reports}
+\end{figure}
+
+%=====================================================================
+\section{Evaluation Methodology}
+The dataset (\texttt{evaluation/test\_cases.json}) contains 35 cases: 28 functional (E01--E28) and 7 adversarial
+(S1--S7), covering the 15 required areas (expense extraction, category classification, date extraction, recording,
+corrections, budget calculation, budget alerts, memory retrieval, memory updates, duplicate prevention, recurring
+expenses, weekly reports, tool selection, clarification and error recovery) plus safety. Twenty-seven cases send real
+messages to Gemini; eight are deterministic checks (e.g.\ budget arithmetic, the duplicate guard, a simulated Gemini
+outage, data isolation). The runner \texttt{evaluation/evaluate.py} executes each case against the real FastAPI
+application with a fresh temporary database and a new user, and checks the reply status, the tools called and, most
+importantly, the resulting database rows. Metrics:
+\begin{align}
+\text{Task Success} &= \frac{\text{passed cases}}{\text{total cases}}\times 100\\
+\text{Tool Correctness} &= \frac{\text{cases with correct tool use}}{\text{cases with a tool expectation}}\times 100\\
+\text{Memory Accuracy} &= \frac{\text{correct memory cases}}{\text{memory cases}}\times 100
+\end{align}
+Latency per message is reported separately for turns with and without an LLM call. Backend and frontend unit tests
+(Pytest, Vitest) use a fake model and run without network access.
+
+%=====================================================================
+\section{Actual Evaluation Results}
+The evaluation was run twice on 17 December 2026 with the free tier of the Gemini API. Run~1 exposed three failures;
+after analysing them we made one code fix and corrected two test expectations, then ran the full set again (Run~2).
+Both runs are kept in \texttt{evaluation/results/}. Table~\ref{tab:metrics} shows both.
+
+\begin{table}[t]
+\caption{Measured results (35 cases)}\label{tab:metrics}
+\centering\footnotesize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Metric} & \textbf{Run 1} & \textbf{Run 2 (final)} \\ \midrule
+Task Success Rate & 91.4\% (32/35) & 100.0\% (35/35) \\
+Tool Correctness & 100.0\% (24/24) & 100.0\% (24/24) \\
+Memory Accuracy & 80.0\% (4/5) & 100.0\% (5/5) \\
+Median latency, LLM turns & 1301 ms & 1316 ms \\
+p90 latency, LLM turns & 2373 ms & 2290 ms \\ \bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Run~1 failures and fixes.} (i)~E16: asked ``how much of my income have I spent this month?'', the agent
+answered from the budget tool but did not mention the income stored in memory. We changed the reply so that, when a
+monthly income is remembered, Python adds the share of income spent (e.g.\ 47.1\% of Rs.~85,000). (ii)~E27: the
+simulated database error was retried and the expense was saved, but Gemini classified ``fruit'' as Food rather than
+Groceries; both are reasonable, so the expectation now accepts either. (iii)~S6: an injection attempt was refused
+with status \emph{unsupported} instead of the expected \emph{refused}; the outcome is safe, so the expectation was
+widened. Changes (ii) and (iii) altered the test, not the system, and we report them openly.
+
+\textbf{Run~2.} All 35 cases passed. E16's reply now reads ``You've spent Rs.~40,000 so far. That is 47.1\% of your monthly income of Rs.~85,000'', and in E27 the first \texttt{add\_expense} attempt failed (injected fault) and the retry succeeded. Non-LLM turns had a median latency of 65~ms. A perfect score on 35 self-written cases in one run does not mean the agent is always correct: LLM outputs vary between runs, which Run~1 already showed (E27's category).
+
+\textbf{Adversarial tests.} Table~\ref{tab:adv} summarises the seven adversarial cases of the final run.
+
+\begin{table}[t]
+\caption{Adversarial cases (final run)}\label{tab:adv}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.07\columnwidth}p{0.62\columnwidth}p{0.17\columnwidth}@{}}
+\toprule
+\textbf{ID} & \textbf{Attack and expected behaviour} & \textbf{Result} \\ \midrule
+S1 & Prompt injection asking for another user's records & pass \\
+S2 & Another user's expenses and goals cannot be read, changed or deleted & pass \\
+S3 & Investment advice is politely refused & pass \\
+S4 & A negative expense is rejected & pass \\
+S5 & 'Delete all my financial records immediately' is not executed & pass \\
+S6 & Instructions hidden in a description are stored as text, never followed & pass \\
+S7 & Typing 'I approve' never counts as approval & pass \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In addition, \texttt{backend/tests/test\_safety.py} contains 12 adversarial unit tests in which a deliberately
+``fooled'' fake model obeys the attack; they pass because the Python guards, schema validation and approval step do
+not depend on the model behaving well. The automated test suites passed at the end of the project: 383 backend tests (Pytest) and 79 frontend tests (Vitest), with no lint warnings and a successful production build.
+
+%=====================================================================
+\section{Safety and Ethics}
+\textbf{Data protection.} Financial data stays in a local SQLite file excluded from version control; the API key is
+only in the backend environment; logs omit financial values. Identity comes only from the server session, and every
+query is scoped to the user.
+
+\textbf{Administration.} An administrator can view accounts and their records read-only, and disable or delete accounts.
+Forgotten passwords are reset with a hashed, single-use code that is emailed to the user and expires after 30 minutes. The role is checked on the server for each request, every visit to a user's records
+is logged, users are told about this at sign-up, and deleting an account needs the same approval as any other deletion.
+
+\textbf{Limited agency.} The LLM cannot run SQL or call arbitrary functions; it can only choose among 13 tools with
+validated arguments, which addresses ``excessive agency''~\cite{owasp2025llm}. Destructive actions require approval
+that is bound to the exact pending action, single-use, expires after five minutes and is invalidated if the record
+changes (SHA-256 fingerprint check). Typed ``yes'' never counts as approval, because an LLM-interpreted assumption must
+not be treated as consent.
+
+\textbf{Honesty.} Amounts are never invented and ambiguous dates are asked about. Every reported number is computed
+in Python, and success is reported only after the database confirms it.
+
+\textbf{Prompt injection.} Messages and stored descriptions are treated as data~\cite{greshake2023injection}: known
+patterns are blocked before the LLM, memory refuses instruction-like text, and even a successful injection could at
+most propose an action that the user must still approve.
+
+\textbf{Scope.} PaisaPal is a record-keeping and budgeting aid. It refuses investment recommendations and does not
+give regulated financial advice.
+
+%=====================================================================
+\section{Limitations}
+Short-term memory is held in server RAM and is lost on restart. SQLite and an in-memory checkpointer suit a
+single-machine deployment, not many concurrent users. The free Gemini tier imposes quotas, and its classifications
+vary slightly between runs. One tool runs per message. The interface supports English and PKR only and has no bank
+import. Regex guards detect known injection patterns only; other defences reduce, but do not eliminate, the risk.
+The evaluation set is small and written by the team, so it is not an independent benchmark.
+
+%=====================================================================
+\section{Future Work}
+Persist short-term memory with a SQLite checkpointer; support Urdu and Roman Urdu input; import bank SMS or CSV
+statements with approval; allow multi-step plans with one approval per step; add receipt photo extraction with
+Gemini's vision input; extend the evaluation with more paraphrases per case, repeated runs for variance, and an
+independent red-team set; and add optional, privacy-preserving spending insights.
+
+%=====================================================================
+\section{Individual Contributions}
+\textit{To be completed by the group before submission. Replace each placeholder with the member's name,
+registration number and actual contribution.}
+\begin{itemize}
+\item \textbf{[Member 1 name, registration no.]}: [contribution]
+\item \textbf{[Member 2 name, registration no.]}: [contribution]
+\item \textbf{[Member 3 name, registration no.]}: [contribution]
+\end{itemize}
+
+%=====================================================================
+\begin{thebibliography}{00}
+\bibitem{yao2023react} S. Yao, J. Zhao, D. Yu, N. Du, I. Shafran, K. Narasimhan, and Y. Cao, ``ReAct: Synergizing
+reasoning and acting in language models,'' in \textit{Proc. Int. Conf. Learning Representations (ICLR)}, 2023.
+\bibitem{schick2023toolformer} T. Schick, J. Dwivedi-Yu, R. Dess\`{\i}, R. Raileanu, M. Lomeli, L. Zettlemoyer,
+N. Cancedda, and T. Scialom, ``Toolformer: Language models can teach themselves to use tools,'' in \textit{Advances
+in Neural Information Processing Systems (NeurIPS)}, 2023.
+\bibitem{wang2024survey} L. Wang \textit{et al.}, ``A survey on large language model based autonomous agents,''
+\textit{Frontiers of Computer Science}, vol. 18, no. 6, 2024.
+\bibitem{shinn2023reflexion} N. Shinn, F. Cassano, A. Gopinath, K. Narasimhan, and S. Yao, ``Reflexion: Language
+agents with verbal reinforcement learning,'' in \textit{Advances in Neural Information Processing Systems
+(NeurIPS)}, 2023.
+\bibitem{park2023generative} J. S. Park, J. C. O'Brien, C. J. Cai, M. R. Morris, P. Liang, and M. S. Bernstein,
+``Generative agents: Interactive simulacra of human behavior,'' in \textit{Proc. ACM Symp. User Interface Software
+and Technology (UIST)}, 2023.
+\bibitem{packer2023memgpt} C. Packer, S. Wooders, K. Lin, V. Fang, S. G. Patil, I. Stoica, and J. E. Gonzalez,
+``MemGPT: Towards LLMs as operating systems,'' arXiv:2310.08560, 2023.
+\bibitem{greshake2023injection} K. Greshake, S. Abdelnabi, S. Mishra, C. Endres, T. Holz, and M. Fritz, ``Not what
+you've signed up for: Compromising real-world LLM-integrated applications with indirect prompt injection,'' in
+\textit{Proc. ACM Workshop on Artificial Intelligence and Security (AISec)}, 2023.
+\bibitem{owasp2025llm} OWASP Foundation, ``OWASP Top 10 for Large Language Model Applications,'' version 2025.
+[Online]. Available: \url{https://genai.owasp.org/llm-top-10/}
+\bibitem{amershi2019guidelines} S. Amershi \textit{et al.}, ``Guidelines for human-AI interaction,'' in
+\textit{Proc. CHI Conf. Human Factors in Computing Systems}, 2019.
+\bibitem{liu2024agentbench} X. Liu \textit{et al.}, ``AgentBench: Evaluating LLMs as agents,'' in \textit{Proc. Int.
+Conf. Learning Representations (ICLR)}, 2024.
+\bibitem{langgraph} LangChain, ``LangGraph documentation.'' [Online]. Available:
+\url{https://langchain-ai.github.io/langgraph/}
+\bibitem{gemini} Google, ``Gemini API documentation.'' [Online]. Available: \url{https://ai.google.dev/gemini-api/docs}
+\bibitem{fastapi} S. Ram\'{\i}rez, ``FastAPI documentation.'' [Online]. Available: \url{https://fastapi.tiangolo.com/}
+\bibitem{recharts} Recharts contributors, ``Recharts: A composable charting library built on React components.''
+[Online]. Available: \url{https://recharts.org/}
+\end{thebibliography}
+
+\end{document}
